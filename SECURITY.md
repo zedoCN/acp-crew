@@ -10,3 +10,9 @@ Use [GitHub private vulnerability reporting](https://github.com/zedoCN/acp-crew/
 - Review agent configuration in a project before opening it. Avoid registering this bridge recursively inside its own workers. Keep MCP registrations scoped to the intended project.
 - Workers may send prompts and files to providers, persist transcripts or include private information in answers, tool names and errors. The bridge drops child stderr. Treat returned data as untrusted and verify proposed changes before accepting them.
 - Cancellation attempts to stop the local process tree. Detached descendants or remote jobs may survive. Already performed actions and charges remain.
+
+## Optional inputs
+
+Keep the operator configuration outside writable projects. Every configured endpoint can be requested by the host. Never put credentials in URLs or arguments. Register only trusted servers and avoid recursive delegation. The backend may independently load tools. Names in a result indicate a request, not successful initialization.
+
+An attached image is sent to the selected backend. Session listings can include conversations from other clients in the same directory. Restoring or branching reuses prior context, including potentially sensitive or untrusted data. Use a dedicated working directory and account when isolation matters.

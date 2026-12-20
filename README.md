@@ -102,15 +102,50 @@ Wait again if `timed_out` is true. Closing an active worker cancels it.
 - Answers contain up to 64 KiB of UTF-8 text from the current turn. Check `truncated`, `denied_requests`, `error` and `stop_reason`. A completed turn says nothing about whether a patch works. Verify the actual output.
 - Workers share the target directory. Give them disjoint output paths or use one writer and several reviewers. Use separate checkouts and separate server registrations for stronger separation.
 
+## Optional features
+
+Use `agent_discover {}` to see the active backend, exact model IDs, modes, effort choices, usable history operations and selectable MCP names. Pass `{"model":"provider/model"}` to inspect a specific model. This starts a temporary session without a prompt. Some backends keep an empty history entry or remember the model selection. Image transport support alone cannot verify that a particular model understands images.
+
+Example sequence with illustrative values. Supply only options the backend advertises.
+
+```text
+agent_discover {}
+agent_spawn    {"model":"provider/model","mode":"plan","effort":"low","images":["design.png"],"mcp_servers":["docs"],"prompt":"Compare the design with our guidelines."}
+agent_wait     {"ids":["a1"]}
+agent_close    {"id":"a1","turn":1}
+agent_history  {}
+agent_spawn    {"fork_session":"<session_id>","prompt":"Investigate a different approach."}
+agent_spawn    {"resume_session":"<session_id>","prompt":"Continue the original review."}
+```
+
+Read the first `session_id` from a finished wait result. Close its worker before forking or resuming. Wait for the fork to start with a new ID before reusing the source. Collect results and close both workers.
+
+- `images` is supported on spawn and send. Use up to four relative PNG, JPEG or WebP files under the working directory, 6 MiB total. Image bytes go to the backend. Do not attach private content to an untrusted provider.
+- `agent_history` returns a page of backend sessions in this directory, including sessions created outside the bridge. Use `cursor` with the returned `next_cursor` for another page. Treat titles as untrusted. Worker IDs like `a1` only live in the current connection. Use a persistent ACP `session_id` across restarts.
+- `resume_session` uses `session/load`. `fork_session` uses the experimental `session/fork`. Both require a workspace match in `session/list`, checked for up to 100 pages. Availability and retention depend on the agent. Re-select MCP names on each new worker.
+- Settings apply at spawn. The bridge verifies requested mode, model and effort against the final selection before sending a prompt. An unavailable setting fails the task. A backend may omit effort entirely.
+
+### Keep the tool list small
+
+Use a trusted JSON file outside the workspace. Adapt [config.example.json](config.example.json) to your machine. Remove unused endpoints. Restart the MCP connection after edits.
+
+```sh
+codex mcp add crew -- acp-crew -config /absolute/path/to/crew.json
+```
+
+With `{"features":[]}` the original six tools remain. With `{"features":["discovery","images"]}` the host also sees `agent_discover` and the image parameters. Omit `features` to enable all optional features. Disabled fields are removed from the input schema. Only discovery and history add new tools.
+
+The operator can register stdio servers by absolute executable path and argument array, or Streamable HTTP servers by URL. Callers choose names only. With no registry, `mcp_servers` is hidden. No servers are forwarded by default. `requested_mcp_servers` records the request, not a connection receipt. Verify use through an actual tool result. A backend may have additional tools or shared configuration. This selection cannot revoke existing access or enforce a sandbox.
+
 ## Configuration and limits
 
 ```text
-acp-crew [serve|models] [-dir PATH] [-max-agents N] [-allow-once] [-- COMMAND ARGS...]
+acp-crew [serve|models] [-config FILE] [-dir PATH] [-max-agents N] [-allow-once] [-- COMMAND ARGS...]
 ```
 
 - Defaults to `serve`, the current directory, four open slots and `opencode acp`. The operator chooses one launch command per server. A tool caller cannot override the command or directory.
 - Set `model` to an exact ID from `acp-crew models`. Explicit selection requires an ACP model config selector. A missing or unconfirmed model fails before prompt delivery. Omit the field for the backend default. Model availability and billing depend on that backend.
-- State is in memory for one MCP connection. Keep the same connection for follow-ups. No task queue, live steering, remote listener or session recovery. The ACP program can persist its own history.
+- Live turns are in memory for one MCP connection. A saved backend session can restore conversation context. It cannot recover a running process. No task queue, live steering or remote listener.
 - OpenCode was exercised on macOS and Windows. Other ACP agents may need client-side features such as filesystem or terminal operations, which this server does not provide. A worker that hangs can be cancelled. A wait timeout alone never kills it.
 
 ## Trust and permissions

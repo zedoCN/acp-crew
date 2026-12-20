@@ -30,10 +30,19 @@ func TestPeer(t *testing.T) {
 		enc.Encode(object{"jsonrpc": "2.0", "method": "session/update", "params": object{"sessionId": "s", "update": u}})
 	}
 	model := "small"
+	mode, effort := "build", "default"
+	var received []string
 	options := func() []object {
-		return []object{{"id": "model", "type": "select", "name": "Model", "currentValue": model, "options": []object{
-			{"name": "Small", "value": "small"}, {"name": "Big", "value": "big"}, {"name": "Ignored", "value": "ignored"},
-		}}}
+		extra := []object{{"name": "Default", "value": "default"}}
+		if model == "big" {
+			extra = append(extra, object{"name": "High", "value": "high"})
+		}
+		return []object{
+			{"id": "mode", "type": "select", "name": "Mode", "currentValue": mode, "options": []object{{"name": "Plan", "value": "plan"}, {"name": "Build", "value": "build"}}},
+			{"id": "thinking", "category": "thought_level", "type": "select", "name": "Effort", "currentValue": effort, "options": extra},
+			{"id": "model", "type": "select", "name": "Model", "currentValue": model, "options": []object{
+				{"name": "Small", "value": "small"}, {"name": "Big", "value": "big"}, {"name": "Ignored", "value": "ignored"},
+			}}}
 	}
 	var pending json.RawMessage
 	var previous string
@@ -43,25 +52,58 @@ func TestPeer(t *testing.T) {
 			ID     json.RawMessage
 			Method string
 			Params struct {
-				Prompt []struct{ Text string }
-				Value  string
+				Prompt                           []struct{ Text, Type, Data, MimeType string }
+				ConfigId, Cwd, SessionId, Cursor string
+				McpServers                       []struct{ Name string }
+				Value                            string
 			}
 		}
 		if json.Unmarshal(reader.Bytes(), &req) != nil {
 			os.Exit(4)
 		}
+		for _, endpoint := range req.Params.McpServers {
+			received = append(received, endpoint.Name)
+		}
 		switch req.Method {
 		case "initialize":
-			reply(req.ID, object{"protocolVersion": 1, "agentCapabilities": object{}})
+			reply(req.ID, object{"protocolVersion": 1, "agentCapabilities": object{"loadSession": true, "promptCapabilities": object{"image": true}, "sessionCapabilities": object{"list": object{}, "fork": object{}}, "mcpCapabilities": object{"http": true}}})
+		case "session/list":
+			if req.Params.Cursor == "" {
+				reply(req.ID, object{"sessions": []object{{"cwd": req.Params.Cwd + "/other", "sessionId": "outside"}}, "nextCursor": "2"})
+			} else {
+				reply(req.ID, object{"sessions": []object{{"cwd": req.Params.Cwd, "sessionId": "s", "title": "Saved"}}})
+			}
+		case "session/load", "session/fork":
+			previous = "memory"
+			update(object{"sessionUpdate": "agent_message_chunk", "content": object{"type": "text", "text": "old replay"}})
+			r := object{"configOptions": options()}
+			if req.Method == "session/fork" {
+				r["sessionId"] = "branch"
+			}
+			reply(req.ID, r)
 		case "session/new":
 			reply(req.ID, object{"sessionId": "s", "configOptions": options()})
 		case "session/set_config_option":
+			if req.Params.ConfigId == "mode" {
+				mode = req.Params.Value
+			}
+			if req.Params.ConfigId == "thinking" {
+				effort = req.Params.Value
+			}
 			if req.Params.Value == "big" {
 				model = "big"
 			}
 			reply(req.ID, object{"configOptions": options()})
 		case "session/prompt":
 			text := req.Params.Prompt[0].Text
+			if text == "inspect" {
+				text = req.Params.SessionId + " " + strings.Join(received, ",")
+				for _, part := range req.Params.Prompt[1:] {
+					if part.Type == "image" && part.Data != "" {
+						text += " " + part.MimeType
+					}
+				}
+			}
 			if text == "exit" {
 				os.Exit(7)
 			}
@@ -96,14 +138,14 @@ func testCrew(t *testing.T) (*crew, string) {
 		t.Fatal(err)
 	}
 	cfg := config{dir: t.TempDir(), command: []string{exe, "-test.run=^TestPeer$", "--", "crew-test-peer"}}
-	c := newCrew(2, cfg.open)
+	c := newCrew(2, cfg)
 	t.Cleanup(c.shutdown)
 	return c, cfg.dir
 }
 
 func spawn(t *testing.T, c *crew, model, msg string) string {
 	t.Helper()
-	s, err := c.spawn("", model, msg)
+	s, err := c.spawn(spawnInput{Model: model, Prompt: msg})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,17 +165,17 @@ func TestParallelTurns(t *testing.T) {
 	c, dir := testCrew(t)
 	slow := spawn(t, c, "", "hold")
 	fast := spawn(t, c, "big", "first")
-	if _, err := c.spawn("", "", "extra"); err == nil {
+	if _, err := c.spawn(spawnInput{Prompt: "extra"}); err == nil {
 		t.Fatal("limit not enforced")
 	}
 	s := waitOne(t, c, slow, fast)
 	if s.ID != fast || s.State != completed || s.Model != "big" || s.Answer != "big//first" || s.ToolCalls != 1 || s.LastTool != "read" {
 		t.Fatalf("%+v", s)
 	}
-	if _, err := c.send(slow, "busy"); err == nil {
+	if _, err := c.send(slow, message{text: "busy"}); err == nil {
 		t.Fatal("overlapping turns")
 	}
-	if _, err := c.send(fast, "next"); err != nil {
+	if _, err := c.send(fast, message{text: "next"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := c.stop(fast, 1, true); err == nil {
@@ -197,7 +239,7 @@ func TestDisconnectedAgent(t *testing.T) {
 }
 
 func TestPermissionAndAnswerLimit(t *testing.T) {
-	w := &worker{ctx: context.Background(), crew: newCrew(1, nil), view: Snapshot{State: running}}
+	w := &worker{ctx: context.Background(), crew: newCrew(1, config{}), view: Snapshot{State: running}}
 	a := agent{w: w}
 	req := acp.RequestPermissionRequest{Options: []acp.PermissionOption{
 		{OptionId: "always", Kind: "allow_always"}, {OptionId: "once", Kind: "allow_once"},

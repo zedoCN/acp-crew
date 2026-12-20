@@ -38,6 +38,12 @@ func TestMCP(t *testing.T) {
 		}
 		return string(data)
 	}
+	if r := call("discover", object{"model": "big"}, false); !strings.Contains(r, `"high"`) {
+		t.Fatal(r)
+	}
+	if r := call("history", object{"cursor": "2"}, false); !strings.Contains(r, `"session_id":"s"`) {
+		t.Fatal(r)
+	}
 	call("spawn", object{"prompt": " "}, true)
 	call("spawn", object{"prompt": "hello", "command": "other"}, true)
 	first := call("spawn", object{"prompt": "hello"}, false)
@@ -70,7 +76,7 @@ func TestShutdownDuringStart(t *testing.T) {
 	if got := c.list()[0].State; got != cancelled {
 		t.Fatal(got)
 	}
-	if _, err := c.spawn("", "", "another"); err == nil {
+	if _, err := c.spawn(spawnInput{Prompt: "another"}); err == nil {
 		t.Fatal("spawn succeeded after shutdown")
 	}
 }

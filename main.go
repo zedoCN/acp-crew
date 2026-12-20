@@ -19,13 +19,20 @@ import (
 var version = "dev"
 
 type spawnInput struct {
-	Prompt string `json:"prompt" jsonschema:"Self-contained assignment including boundaries and expected output."`
-	Name   string `json:"name,omitempty" jsonschema:"Short label for the worker."`
-	Model  string `json:"model,omitempty" jsonschema:"Exact ACP model ID. Omit for the agent default."`
+	Images  []string `json:"images,omitempty" jsonschema:"Up to four project-relative PNG/JPEG/WebP files, at most 6 MiB total. Requires a vision model."`
+	Resume  string   `json:"resume_session,omitempty" jsonschema:"Continue a closed worker by ACP session_id, not a worker id. Use only one source session."`
+	Fork    string   `json:"fork_session,omitempty" jsonschema:"Branch a saved ACP session_id into an independent session. Close the original worker first."`
+	Mode    string   `json:"mode,omitempty" jsonschema:"Exact ACP mode ID."`
+	Effort  string   `json:"effort,omitempty" jsonschema:"Exact effort ID offered by this model."`
+	Servers []string `json:"mcp_servers,omitempty" jsonschema:"Only these configured MCP server names will be requested for this process. Re-select on resume or fork."`
+	Prompt  string   `json:"prompt" jsonschema:"Self-contained assignment including boundaries and expected output."`
+	Name    string   `json:"name,omitempty" jsonschema:"Short label for the worker."`
+	Model   string   `json:"model,omitempty" jsonschema:"Exact ACP model ID. Omit for the agent default."`
 }
 type sendInput struct {
-	ID     string `json:"id"`
-	Prompt string `json:"prompt"`
+	Images []string `json:"images,omitempty" jsonschema:"Project-relative PNG/JPEG/WebP attachments for this turn."`
+	ID     string   `json:"id"`
+	Prompt string   `json:"prompt"`
 }
 type stopInput struct {
 	ID   string `json:"id"`
@@ -39,14 +46,14 @@ type waitInput struct {
 
 func server(c *crew) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "acp-crew", Version: version}, nil)
-	mcp.AddTool(s, &mcp.Tool{Name: "agent_spawn", Description: "Start a separate ACP process and return immediately. Each worker shares the configured working directory. Use agent_wait for output and agent_close to release it."},
+	mcp.AddTool(s, &mcp.Tool{Name: "agent_spawn", InputSchema: inputSchema[spawnInput](c.cfg.settings), Description: "Start a separate ACP process and return immediately. Workers share the configured directory. Use session_id from wait for saved sessions. Use agent_wait for output and agent_close to release it."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in spawnInput) (*mcp.CallToolResult, Snapshot, error) {
-			r, err := c.spawn(in.Name, in.Model, in.Prompt)
+			r, err := c.spawn(in)
 			return nil, r, err
 		})
-	mcp.AddTool(s, &mcp.Tool{Name: "agent_send", Description: "Start a follow-up in a completed worker's existing session. Replaces the last answer. Busy workers reject messages."},
+	mcp.AddTool(s, &mcp.Tool{Name: "agent_send", InputSchema: inputSchema[sendInput](c.cfg.settings), Description: "Start a follow-up in a completed worker's existing session. Replaces the last answer. Busy workers reject messages."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in sendInput) (*mcp.CallToolResult, Snapshot, error) {
-			r, err := c.send(in.ID, in.Prompt)
+			r, err := c.send(in.ID, message{in.Prompt, in.Images})
 			return nil, r, err
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "agent_list", Description: "List workers, current turns, states, models and tool counts without answer text."},
@@ -75,6 +82,7 @@ func server(c *crew) *mcp.Server {
 				return nil, r, err
 			})
 	}
+	registerQueries(s, c.cfg)
 	return s
 }
 
@@ -87,6 +95,7 @@ func run(ctx context.Context, args []string) error {
 		action, args = args[0], args[1:]
 	}
 	flags := flag.NewFlagSet("acp-crew", flag.ContinueOnError)
+	file := flags.String("config", "", "trusted JSON file with optional features and MCP definitions")
 	dir := flags.String("dir", ".", "working directory for all workers")
 	limit := flags.Int("max-agents", 4, "maximum number of open workers")
 	allow := flags.Bool("allow-once", false, "approve every ACP permission request offering allow_once (trusted tasks only)")
@@ -120,23 +129,26 @@ func run(ctx context.Context, args []string) error {
 	if len(command) == 0 {
 		command = []string{"opencode", "acp"}
 	}
-	cfg := config{dir: abs, command: command, allowOnce: *allow}
+	opts, err := readSettings(*file)
+	if err != nil {
+		return err
+	}
+	cfg := config{dir: abs, command: command, allowOnce: *allow, settings: opts}
 	if action == "models" {
-		a, opt, err := cfg.launch(ctx, nil)
+		d, err := cfg.discover(ctx, "")
 		if err != nil {
 			return err
 		}
-		defer a.close()
-		if opt == nil {
+		if len(d.Models) == 0 {
 			return errors.New("no ACP model selector advertised")
 		}
-		fmt.Printf("Default: %s\n", opt.CurrentValue)
-		for _, id := range modelIDs(opt) {
+		fmt.Printf("Default: %s\n", d.Model)
+		for _, id := range d.Models {
 			fmt.Println(id)
 		}
 		return nil
 	}
-	c := newCrew(*limit, cfg.open)
+	c := newCrew(*limit, cfg)
 	defer c.shutdown()
 	return server(c).Run(ctx, &mcp.StdioTransport{})
 }

@@ -82,15 +82,50 @@ agent_close  {"id":"a2","turn":2}
 - 每轮最多保留 64 KiB 的 UTF-8 正文。留意 `truncated`、`denied_requests`、`error` 和 `stop_reason`。完成一轮对话后仍需验收实际产物。
 - 所有代理共享目标目录。建议只允许一个代理写入主场景，其他代理分别输出到各自目录，或专门负责审查。需要独立工作区时，分别检出项目并注册不同的服务。
 
+## 按需开启功能
+
+将[配置示例](config.example.json)复制到项目目录外的可信位置，替换成这台机器上的路径或地址，移除不用的服务。通过 `-config` 指向文件，修改后重新连接 MCP。
+
+```sh
+codex mcp add crew -- acp-crew -config /absolute/path/to/crew.json
+```
+
+`{"features":[]}` 只保留基础六个工具。`{"features":["discovery","images"]}` 额外开放能力发现和图片参数。省略 `features` 表示启用全部可选功能。未开放的字段会从调用参数中移除。只有发现和历史会额外增加工具。
+
+| 配置项 | 用法 |
+| --- | --- |
+| `discovery` | `agent_discover {}` 列出模型、模式、推理档位、可用能力和 MCP 名称。可指定 `model` 检查该模型。会创建无提示词的临时会话，部分后端会保留空会话或记住模型选择。 |
+| `images` | 在 `agent_spawn` 或 `agent_send` 传 `images` 相对路径数组。限项目目录内 PNG、JPEG、WebP，最多四张，合计不超过 6 MiB。图片会发给后端，协议支持传图不代表每个模型都能看图。 |
+| `history` | `agent_history` 列出当前目录的后端会话，包括其他客户端创建的会话。传 `cursor` 继续读取 `next_cursor` 指向的下一页。通过 `resume_session` 恢复对话。 |
+| `fork` | 用 `fork_session` 传入来源会话 ID，得到独立分支。使用实验性的 ACP `session/fork`。 |
+| `mode`、`effort` | 在创建代理时指定工作模式和推理强度。以实际发现结果为准。任何指定项未被确认时，不会下发任务。 |
+| `mcp` | 在 `mcp_servers` 中配置 stdio 程序绝对路径和参数数组，或 Streamable HTTP 地址。代理按名称选择。没有配置服务时隐藏该参数。 |
+
+以下示例的模型、档位和工具名需替换为实际值。
+
+```text
+agent_discover {}
+agent_spawn    {"model":"provider/model","mode":"plan","effort":"low","images":["design.png"],"mcp_servers":["docs"],"prompt":"结合文档检查设计稿。"}
+agent_wait     {"ids":["a1"]}
+agent_close    {"id":"a1","turn":1}
+agent_history  {}
+agent_spawn    {"fork_session":"<session_id>","prompt":"换一种方案试试。"}
+agent_spawn    {"resume_session":"<session_id>","prompt":"继续原来的审查。"}
+```
+
+先从等待结果中记录后端 `session_id`，关闭原代理后再恢复或分支。分支创建并取得新 ID 后，才可再次使用来源会话。收齐回答后关闭各个代理。恢复和分支都依赖后端在 `session/list` 中返回目录匹配的记录，最多检查 100 页。历史标题应视作外部数据。
+
+恢复和分支时要重新选 MCP。默认不附加任何服务。`requested_mcp_servers` 仅记录发送的请求，是否成功连接应以实际工具结果为准。后端本身的工具和全局配置仍然生效，分配工具无法保证权限隔离。
+
 ## 配置与边界
 
 ```text
-acp-crew [serve|models] [-dir PATH] [-max-agents N] [-allow-once] [-- COMMAND ARGS...]
+acp-crew [serve|models] [-config FILE] [-dir PATH] [-max-agents N] [-allow-once] [-- COMMAND ARGS...]
 ```
 
 默认在当前目录使用 `opencode acp`，最多保留四个代理。启动命令和工作目录由操作者配置，调用工具时无法改写。传入 `model` 时请使用 `acp-crew models` 列出的完整 ID。若代理未提供模型选择器或未确认所选模型，本次任务会在发送提示词前失败。省略该字段使用默认模型。模型可用性和计费取决于下游服务。
 
-会话状态保存在当前 MCP 连接的内存里。暂不支持断线续接、自动排队和执行中插话。下游代理可能独立保存历史。已在 macOS 和 Windows 上实测 OpenCode。其他 ACP 代理如果依赖客户端提供终端或文件操作，功能可能受限。
+实时任务保存在当前 MCP 连接的内存里。恢复已保存的历史可以接续上下文，无法恢复正在运行的进程。暂不支持自动排队和执行中插话。已在 macOS 和 Windows 上实测 OpenCode。其他 ACP 代理如果依赖客户端提供终端或文件操作，功能可能受限。
 
 **进程独立，权限仍然共享。** 子进程继承运行账户、环境变量和本机访问能力。代理可能自行使用工具，无需向桥接程序申请。默认拒绝 ACP 权限请求。启用 `-allow-once` 后，每次请求只要提供 `allow_once` 就会被自动批准。取消无法撤销写入、扣费或外部操作。详见[安全说明](SECURITY.md)。
 

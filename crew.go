@@ -24,14 +24,22 @@ const (
 
 func (s state) active() bool { return s == starting || s == running || s == cancelling }
 
-// Snapshot contains only the current turn. Reasoning and raw tool arguments
-// never enter the result buffer.
+type selection struct {
+	SessionID string   `json:"session_id,omitempty"`
+	Model     string   `json:"model,omitempty"`
+	Mode      string   `json:"mode,omitempty"`
+	Effort    string   `json:"effort,omitempty"`
+	Servers   []string `json:"requested_mcp_servers,omitempty"`
+}
+
+// Snapshot contains only the current turn, without raw tool arguments or reasoning.
 type Snapshot struct {
-	ID        string `json:"id"`
-	Name      string `json:"name,omitempty"`
-	Turn      int    `json:"turn"`
-	State     state  `json:"state"`
-	Model     string `json:"model,omitempty"`
+	selection
+	ID    string `json:"id"`
+	Name  string `json:"name,omitempty"`
+	Turn  int    `json:"turn"`
+	State state  `json:"state"`
+
 	ElapsedMS int64  `json:"elapsed_ms"`
 	ToolCalls int    `json:"tool_calls"`
 	LastTool  string `json:"last_tool,omitempty"`
@@ -42,14 +50,6 @@ type Snapshot struct {
 	Stop      string `json:"stop_reason,omitempty"`
 }
 
-type session interface {
-	prompt(context.Context, string) (string, error)
-	done() <-chan struct{}
-	close()
-}
-
-type opener func(context.Context, string, *worker) (session, string, error)
-
 // One lock orders state transitions and snapshots across workers. Never perform
 // process I/O under it. A broadcast channel avoids per-waiter goroutines.
 type crew struct {
@@ -57,7 +57,7 @@ type crew struct {
 	agents   map[string]*worker
 	seq      int
 	limit    int
-	open     opener
+	cfg      config
 	changed  chan struct{}
 	stopping bool
 }
@@ -68,14 +68,15 @@ type worker struct {
 	started time.Time
 	answer  strings.Builder
 	seen    map[string]bool
-	next    chan string
+	source  string
+	next    chan message
 	ctx     context.Context
 	stop    context.CancelFunc
 	exited  chan struct{}
 }
 
-func newCrew(limit int, open opener) *crew {
-	return &crew{limit: limit, open: open, agents: make(map[string]*worker), changed: make(chan struct{})}
+func newCrew(limit int, cfg config) *crew {
+	return &crew{limit: limit, cfg: cfg, agents: make(map[string]*worker), changed: make(chan struct{})}
 }
 
 func (c *crew) notifyLocked() {
@@ -94,8 +95,8 @@ func (w *worker) snapshotLocked(detail bool) Snapshot {
 	return s
 }
 
-func (w *worker) startLocked(msg string, s state) Snapshot {
-	w.view = Snapshot{ID: w.view.ID, Name: w.view.Name, Model: w.view.Model, Turn: w.view.Turn + 1, State: s}
+func (w *worker) startLocked(msg message, s state) Snapshot {
+	w.view = Snapshot{ID: w.view.ID, Name: w.view.Name, selection: w.view.selection, Turn: w.view.Turn + 1, State: s}
 	w.started = time.Now()
 	w.answer.Reset()
 	w.seen = make(map[string]bool)
@@ -104,8 +105,8 @@ func (w *worker) startLocked(msg string, s state) Snapshot {
 	return w.snapshotLocked(false)
 }
 
-func (c *crew) spawn(name, model, msg string) (Snapshot, error) {
-	if strings.TrimSpace(msg) == "" {
+func (c *crew) spawn(in spawnInput) (Snapshot, error) {
+	if strings.TrimSpace(in.Prompt) == "" {
 		return Snapshot{}, errors.New("prompt cannot be empty")
 	}
 	c.mu.Lock()
@@ -113,31 +114,46 @@ func (c *crew) spawn(name, model, msg string) (Snapshot, error) {
 	if c.stopping {
 		return Snapshot{}, errors.New("server shutting down")
 	}
+	if in.Resume != "" && in.Fork != "" {
+		return Snapshot{}, errors.New("choose either resume_session or fork_session")
+	}
+	source := in.Resume + in.Fork
+	if source != "" {
+		for _, w := range c.agents {
+			if w.view.SessionID == source || w.source == source {
+				return Snapshot{}, errors.New("session in use, close its worker first")
+			}
+		}
+	}
+	if _, err := c.cfg.selectServers(in.Servers); err != nil {
+		return Snapshot{}, err
+	}
 	if len(c.agents) >= c.limit {
 		return Snapshot{}, fmt.Errorf("worker limit %d reached; use agent_close to release a slot", c.limit)
 	}
 	c.seq++
 	id := fmt.Sprintf("a%d", c.seq)
 	ctx, cancel := context.WithCancel(context.Background())
-	w := &worker{crew: c, view: Snapshot{ID: id, Name: name}, ctx: ctx, stop: cancel, exited: make(chan struct{}), next: make(chan string, 1)}
+	w := &worker{crew: c, view: Snapshot{ID: id, Name: in.Name}, source: source, ctx: ctx, stop: cancel, exited: make(chan struct{}), next: make(chan message, 1)}
 	c.agents[id] = w
-	first := w.startLocked(msg, starting)
-	go w.run(model)
+	first := w.startLocked(message{in.Prompt, in.Images}, starting)
+	go w.run(in)
 	return first, nil
 }
 
-func (w *worker) run(model string) {
+func (w *worker) run(in spawnInput) {
 	defer close(w.exited)
 	defer w.stop()
 	c := w.crew
-	s, actual, err := c.open(w.ctx, model, w)
+	s, actual, err := c.cfg.open(w.ctx, in, w)
 	if err != nil {
 		w.finish("", err)
 		return
 	}
 	defer s.close()
 	c.mu.Lock()
-	w.view.Model = actual
+	w.view.selection = actual
+	w.source = ""
 	c.mu.Unlock()
 	for {
 		select {
@@ -225,8 +241,8 @@ func (w *worker) update(text, toolID, title string, denied bool) {
 	w.answer.WriteString(text)
 }
 
-func (c *crew) send(id, msg string) (Snapshot, error) {
-	if strings.TrimSpace(msg) == "" {
+func (c *crew) send(id string, msg message) (Snapshot, error) {
+	if strings.TrimSpace(msg.text) == "" {
 		return Snapshot{}, errors.New("prompt cannot be empty")
 	}
 	c.mu.Lock()

@@ -39,7 +39,7 @@ for os in darwin linux windows; do
     if [[ $os == windows ]]; then bin=acp-crew.exe; fi
     CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath \
       -ldflags "-s -w -X main.version=$version" -o "$tmp/$bin" .
-    docs=(README.md README.zh-CN.md LICENSE SECURITY.md)
+    docs=(config.example.json README.md README.zh-CN.md LICENSE SECURITY.md)
     if [[ $os == windows ]]; then
       zip -qj "$out/$name.zip" "${docs[@]}" "$tmp/$bin" "$tmp/THIRD_PARTY_NOTICES.txt"
     else

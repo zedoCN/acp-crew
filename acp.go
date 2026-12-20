@@ -2,24 +2,25 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os/exec"
-	"slices"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 )
 
 type config struct {
+	settings
 	dir       string
 	command   []string
 	allowOnce bool
 }
 
 type agent struct {
+	dir       string
+	info      acp.InitializeResponse
 	w         *worker
 	allowOnce bool
 	conn      *acp.ClientSideConnection
@@ -30,32 +31,32 @@ type agent struct {
 	killTree  func()
 }
 
-func (cfg config) launch(ctx context.Context, w *worker) (*agent, *acp.SessionConfigOptionSelect, error) {
+func (cfg config) connect(ctx context.Context, w *worker) (*agent, error) {
 	cmd := exec.Command(cfg.command[0], cfg.command[1:]...)
 	cmd.Dir = cfg.dir
 	// Stdout is reserved for ACP. Worker diagnostics can contain private prompts.
 	setupProcess(cmd)
 	in, err := cmd.StdinPipe()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		in.Close()
-		return nil, nil, err
+		return nil, err
 	}
 	if err = cmd.Start(); err != nil {
 		in.Close()
 		out.Close()
-		return nil, nil, err
+		return nil, err
 	}
 	killTree, err := ownProcess(cmd)
 	if err != nil {
 		cmd.Process.Kill()
 		cmd.Wait()
-		return nil, nil, err
+		return nil, err
 	}
-	a := &agent{w: w, input: in, cmd: cmd, exited: make(chan struct{}), allowOnce: cfg.allowOnce, killTree: killTree}
+	a := &agent{dir: cfg.dir, w: w, input: in, cmd: cmd, exited: make(chan struct{}), allowOnce: cfg.allowOnce, killTree: killTree}
 	a.conn = acp.NewClientSideConnection(a, in, out)
 	a.conn.SetLogger(slog.New(slog.NewTextHandler(io.Discard, nil)))
 	go func() { _ = cmd.Wait(); close(a.exited) }()
@@ -65,32 +66,27 @@ func (cfg config) launch(ctx context.Context, w *worker) (*agent, *acp.SessionCo
 	init, err := a.conn.Initialize(initCtx, acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber})
 	if err != nil {
 		a.close()
-		return nil, nil, fmt.Errorf("ACP initialize: %w", err)
+		return nil, fmt.Errorf("ACP initialize: %w", err)
 	}
 	if init.ProtocolVersion != acp.ProtocolVersionNumber {
 		a.close()
-		return nil, nil, fmt.Errorf("unsupported ACP version %v", init.ProtocolVersion)
+		return nil, fmt.Errorf("unsupported ACP version %v", init.ProtocolVersion)
 	}
-	s, err := a.conn.NewSession(initCtx, acp.NewSessionRequest{Cwd: cfg.dir})
-	if err != nil {
-		a.close()
-		return nil, nil, fmt.Errorf("ACP session/new: %w", err)
-	}
-	a.sid = s.SessionId
-	return a, modelOption(s.ConfigOptions), nil
+	a.info = init
+	return a, nil
 }
 
-func modelOption(options []acp.SessionConfigOption) *acp.SessionConfigOptionSelect {
+func option(options []acp.SessionConfigOption, key string) *acp.SessionConfigOptionSelect {
 	for _, opt := range options {
 		s := opt.Select
-		if s != nil && (s.Id == "model" || (s.Category != nil && *s.Category == acp.SessionConfigOptionCategoryModel)) {
+		if s != nil && (string(s.Id) == key || (s.Category != nil && (string(*s.Category) == key || key == "effort" && string(*s.Category) == "thought_level"))) {
 			return s
 		}
 	}
 	return nil
 }
 
-func modelIDs(s *acp.SessionConfigOptionSelect) []string {
+func optionIDs(s *acp.SessionConfigOptionSelect) []string {
 	var ids []string
 	add := func(opts []acp.SessionConfigSelectOption) {
 		for _, opt := range opts {
@@ -110,53 +106,20 @@ func modelIDs(s *acp.SessionConfigOptionSelect) []string {
 	return ids
 }
 
-func (cfg config) open(ctx context.Context, model string, w *worker) (session, string, error) {
-	a, opt, err := cfg.launch(ctx, w)
-	if err != nil {
-		return nil, "", err
-	}
-	if model != "" {
-		if opt == nil {
-			a.close()
-			return nil, "", errors.New("agent does not advertise a model selector; omit model to use its default")
-		}
-		if string(opt.CurrentValue) != model {
-			if !slices.Contains(modelIDs(opt), model) {
-				a.close()
-				return nil, "", fmt.Errorf("unavailable model %q; check acp-crew models", model)
-			}
-			selectCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-			defer cancel()
-			reply, err := a.conn.SetSessionConfigOption(selectCtx, acp.SetSessionConfigOptionRequest{ValueId: &acp.SetSessionConfigOptionValueId{
-				SessionId: a.sid, ConfigId: opt.Id, Value: acp.SessionConfigValueId(model),
-			}})
-			if err != nil {
-				a.close()
-				return nil, "", fmt.Errorf("model selection failed: %w", err)
-			}
-			opt = modelOption(reply.ConfigOptions)
-			if opt == nil || string(opt.CurrentValue) != model {
-				a.close()
-				return nil, "", errors.New("agent did not confirm requested model; no prompt sent")
-			}
-		}
-	}
-	if opt != nil {
-		model = string(opt.CurrentValue)
-	}
-	return a, model, nil
-}
-
 func (a *agent) done() <-chan struct{} { return a.conn.Done() }
 
-func (a *agent) prompt(ctx context.Context, msg string) (string, error) {
+func (a *agent) prompt(ctx context.Context, msg message) (string, error) {
+	blocks, err := msg.blocks(a.dir, a.info.AgentCapabilities.PromptCapabilities.Image)
+	if err != nil {
+		return "", err
+	}
 	type result struct {
 		reply acp.PromptResponse
 		err   error
 	}
 	replies := make(chan result, 1)
 	go func() {
-		r, err := a.conn.Prompt(context.Background(), acp.PromptRequest{SessionId: a.sid, Prompt: []acp.ContentBlock{acp.TextBlock(msg)}})
+		r, err := a.conn.Prompt(context.Background(), acp.PromptRequest{SessionId: a.sid, Prompt: blocks})
 		replies <- result{r, err}
 	}()
 	select {

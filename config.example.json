@@ -1,0 +1,7 @@
+{
+  "features": ["discovery", "images", "history", "fork", "mode", "effort", "mcp"],
+  "mcp_servers": {
+    "docs": { "command": "/absolute/path/to/docs-mcp", "args": ["--stdio"] },
+    "catalog": { "url": "http://127.0.0.1:8080/mcp" }
+  }
+}
