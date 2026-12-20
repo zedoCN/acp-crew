@@ -11,7 +11,6 @@ fi
 
 out="$PWD/dist/$version"
 mkdir -p dist
-mkdir "$out"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 # Ship the license texts of the Go runtime and linked modules, including
@@ -21,7 +20,10 @@ for os in darwin linux windows; do
 done | LC_ALL=C sort -u > "$tmp/modules"
 {
   go env GOVERSION
-  cat "$(go env GOROOT)/LICENSE"
+  root=$(go env GOROOT)
+  # Homebrew moves the license one level above libexec.
+  if [[ ! -f "$root/LICENSE" && "$root" == */libexec ]]; then root="$root/.."; fi
+  cat "$root/LICENSE"
   while read -r module revision dir; do
     printf '\n--- %s %s ---\n' "$module" "$revision"
     cat "$dir/LICENSE"
@@ -29,6 +31,7 @@ done | LC_ALL=C sort -u > "$tmp/modules"
   done < "$tmp/modules"
 } > "$tmp/THIRD_PARTY_NOTICES.txt"
 
+mkdir "$out"
 for os in darwin linux windows; do
   for arch in amd64 arm64; do
     name="acp-crew_${version}_${os}_${arch}"
