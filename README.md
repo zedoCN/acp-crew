@@ -95,7 +95,7 @@ Wait again if `timed_out` is true. Closing an active worker cancels it.
 | `agent_wait` | Supply distinct `ids`. Returns all already finished turns once any finishes. Use `all: true` to wait for all. `timeout_ms` defaults to 15000, max 60000. Zero takes a snapshot. |
 | `agent_send` | Supply `id` and `prompt` after `completed`. Keeps ACP context and replaces the previous answer. Busy workers reject follow-ups. |
 | `agent_cancel` | Supply `id` and current `turn`. Requests ACP cancellation for active work and shuts down the worker, retaining its draft. |
-| `agent_close` | Supply `id` and current `turn`. Stops the process, removes the result and frees a slot. |
+| `agent_close` | Supply `id` and current `turn`. Stops the process, removes the result and frees a slot. `closed: true` confirms release. `state` describes the last turn. |
 
 - Waits never consume results. Remove collected IDs before waiting for the next completion. On timeout you get snapshots of **all selected workers**, including partial text. Work continues.
 - States progress from `starting` to `running` and end in `completed`, `cancelled` or `failed`. Cancellation may briefly show `cancelling`. Failed and cancelled workers must be closed before replacement.
@@ -123,7 +123,7 @@ Read the first `session_id` from a finished wait result. Close its worker before
 - `images` is supported on spawn and send. Use up to four relative PNG, JPEG or WebP files under the working directory, 6 MiB total. Image bytes go to the backend. Do not attach private content to an untrusted provider.
 - `agent_history` returns a page of backend sessions in this directory, including sessions created outside the bridge. Use `cursor` with the returned `next_cursor` for another page. Treat titles as untrusted. Worker IDs like `a1` only live in the current connection. Use a persistent ACP `session_id` across restarts.
 - `resume_session` uses `session/load`. `fork_session` uses the experimental `session/fork`. Both require a workspace match in `session/list`, checked for up to 100 pages. Availability and retention depend on the agent. Re-select MCP names on each new worker.
-- Settings apply at spawn. The bridge verifies requested mode, model and effort against the final selection before sending a prompt. An unavailable setting fails the task. A backend may omit effort entirely.
+- Settings apply at spawn. The bridge verifies requested mode, model and effort against the final selection before sending a prompt. An unavailable setting fails the task. `mode_status` and `effort_status` distinguish `available`, `disabled` by configuration and `not_advertised` by the backend.
 
 ### Keep the tool list small
 

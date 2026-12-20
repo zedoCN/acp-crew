@@ -9,19 +9,21 @@ import (
 )
 
 type discovery struct {
-	Agent   string   `json:"agent,omitempty"`
-	Version string   `json:"version,omitempty"`
-	Models  []string `json:"models,omitempty"`
-	Model   string   `json:"model,omitempty"`
-	Modes   []string `json:"modes,omitempty"`
-	Mode    string   `json:"mode,omitempty"`
-	Efforts []string `json:"efforts,omitempty"`
-	Effort  string   `json:"effort,omitempty"`
-	Images  bool     `json:"image_prompts"`
-	History bool     `json:"history"`
-	Resume  bool     `json:"resume"`
-	Fork    bool     `json:"fork"`
-	Servers []string `json:"mcp_servers,omitempty"`
+	EffortStatus string   `json:"effort_status"`
+	ModeStatus   string   `json:"mode_status"`
+	Agent        string   `json:"agent,omitempty"`
+	Version      string   `json:"version,omitempty"`
+	Models       []string `json:"models,omitempty"`
+	Model        string   `json:"model,omitempty"`
+	Modes        []string `json:"modes,omitempty"`
+	Mode         string   `json:"mode,omitempty"`
+	Efforts      []string `json:"efforts,omitempty"`
+	Effort       string   `json:"effort,omitempty"`
+	Images       bool     `json:"image_prompts"`
+	History      bool     `json:"history"`
+	Resume       bool     `json:"resume"`
+	Fork         bool     `json:"fork"`
+	Servers      []string `json:"mcp_servers,omitempty"`
 }
 
 func (cfg config) discover(ctx context.Context, model string) (discovery, error) {
@@ -48,11 +50,21 @@ func (cfg config) discover(ctx context.Context, model string) (discovery, error)
 		d.Agent = a.info.AgentInfo.Name
 		d.Version = a.info.AgentInfo.Version
 	}
-	if cfg.enabled("mode") {
+	status := func(key string) string {
+		if !cfg.enabled(key) {
+			return "disabled"
+		}
+		if option(opts, key) == nil {
+			return "not_advertised"
+		}
+		return "available"
+	}
+	d.ModeStatus, d.EffortStatus = status("mode"), status("effort")
+	if d.ModeStatus == "available" {
 		d.Modes = optionIDs(option(opts, "mode"))
 		d.Mode = current(opts, "mode")
 	}
-	if cfg.enabled("effort") {
+	if d.EffortStatus == "available" {
 		d.Efforts = optionIDs(option(opts, "effort"))
 		d.Effort = current(opts, "effort")
 	}

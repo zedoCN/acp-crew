@@ -75,7 +75,7 @@ agent_close  {"id":"a2","turn":2}
 | `agent_wait` | `ids` 不能重复。默认任一结束就返回所有已结束的结果。设 `all: true` 等全部。`timeout_ms` 默认 15000，最大 60000，填 0 立即取快照。 |
 | `agent_send` | 完成后用 `id` 和 `prompt` 续聊，沿用原会话，覆盖上一轮的回答。执行中拒绝插话。 |
 | `agent_cancel` | 用 `id` 和当前 `turn` 取消运行中的任务并结束进程，暂时保留草稿。 |
-| `agent_close` | 用 `id` 和当前 `turn` 关闭代理，释放名额并丢弃回答。仍在执行的工作会被取消。 |
+| `agent_close` | 用 `id` 和当前 `turn` 关闭代理，释放名额并丢弃回答。仍在执行的工作会被取消。`closed: true` 确认名额已释放，`state` 记录末轮结果。 |
 
 - 等待超时会返回 `timed_out: true` 和所有目标的快照，草稿也在其中。后台继续工作。结果可以重复读取，所以等待下一个完成的任务时要移除已收取的 ID。
 - 状态从 `starting`、`running` 走向 `completed`、`cancelled` 或 `failed`。取消期间可能短暂出现 `cancelling`。失败或取消后要关闭再新建。已完成的代理也占名额。
@@ -98,7 +98,7 @@ codex mcp add crew -- acp-crew -config /absolute/path/to/crew.json
 | `images` | 在 `agent_spawn` 或 `agent_send` 传 `images` 相对路径数组。限项目目录内 PNG、JPEG、WebP，最多四张，合计不超过 6 MiB。图片会发给后端，协议支持传图不代表每个模型都能看图。 |
 | `history` | `agent_history` 列出当前目录的后端会话，包括其他客户端创建的会话。传 `cursor` 继续读取 `next_cursor` 指向的下一页。通过 `resume_session` 恢复对话。 |
 | `fork` | 用 `fork_session` 传入来源会话 ID，得到独立分支。使用实验性的 ACP `session/fork`。 |
-| `mode`、`effort` | 在创建代理时指定工作模式和推理强度。以实际发现结果为准。任何指定项未被确认时，不会下发任务。 |
+| `mode`、`effort` | 在创建代理时指定工作模式和推理强度。以实际发现结果为准。任何指定项未被确认时，不会下发任务。`mode_status` 和 `effort_status` 分别显示可用（`available`）、配置禁用（`disabled`）或后端未声明（`not_advertised`）。 |
 | `mcp` | 在 `mcp_servers` 中配置 stdio 程序绝对路径和参数数组，或 Streamable HTTP 地址。代理按名称选择。没有配置服务时隐藏该参数。 |
 
 以下示例的模型、档位和工具名需替换为实际值。

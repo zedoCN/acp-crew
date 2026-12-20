@@ -17,7 +17,7 @@ func TestSessionOptionsAndHistory(t *testing.T) {
 	c, dir := testCrew(t)
 	c.cfg.Servers = map[string]endpoint{"review": {URL: "http://localhost:1234/mcp"}, "edit": {Command: os.Args[0]}}
 	d, err := c.cfg.discover(t.Context(), "big")
-	if err != nil || !d.Resume || !d.Fork || !d.History || !d.Images || !slices.Equal(d.Servers, []string{"edit", "review"}) || !slices.Contains(d.Efforts, "high") {
+	if err != nil || d.ModeStatus != "available" || d.EffortStatus != "available" || !d.Resume || !d.Fork || !d.History || !d.Images || !slices.Equal(d.Servers, []string{"edit", "review"}) || !slices.Contains(d.Efforts, "high") {
 		t.Fatalf("%+v %v", d, err)
 	}
 	f, err := os.Create(filepath.Join(dir, "sample.png"))
@@ -102,6 +102,10 @@ func TestConfigAndMinimalSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.cfg.settings = cfg
+	d, err := c.cfg.discover(t.Context(), "")
+	if err != nil || d.ModeStatus != "disabled" || d.EffortStatus != "disabled" {
+		t.Fatalf("%+v %v", d, err)
+	}
 	ctx := t.Context()
 	a, b := mcp.NewInMemoryTransports()
 	srv, err := server(c).Connect(ctx, a, nil)

@@ -63,7 +63,9 @@ func TestMCP(t *testing.T) {
 	call("send", object{"id": "a1", "prompt": "hold"}, false)
 	call("cancel", object{"id": "a1", "turn": 1}, true)
 	call("cancel", object{"id": "a1", "turn": 2}, false)
-	call("close", object{"id": "a1", "turn": 2}, false)
+	if r := call("close", object{"id": "a1", "turn": 2}, false); !strings.Contains(r, `"closed":true`) {
+		t.Fatal(r)
+	}
 	if r = call("list", object{}, false); !strings.Contains(r, `"agents":[]`) {
 		t.Fatal(r)
 	}

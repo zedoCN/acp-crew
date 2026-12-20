@@ -35,10 +35,11 @@ type selection struct {
 // Snapshot contains only the current turn, without raw tool arguments or reasoning.
 type Snapshot struct {
 	selection
-	ID    string `json:"id"`
-	Name  string `json:"name,omitempty"`
-	Turn  int    `json:"turn"`
-	State state  `json:"state"`
+	Closed bool   `json:"closed,omitempty"`
+	ID     string `json:"id"`
+	Name   string `json:"name,omitempty"`
+	Turn   int    `json:"turn"`
+	State  state  `json:"state"`
 
 	ElapsedMS int64  `json:"elapsed_ms"`
 	ToolCalls int    `json:"tool_calls"`
@@ -359,7 +360,9 @@ func (c *crew) stop(id string, turn int, remove bool) (Snapshot, error) {
 		delete(c.agents, id)
 		c.notifyLocked()
 	}
-	return w.snapshotLocked(false), nil
+	result := w.snapshotLocked(false)
+	result.Closed = remove
+	return result, nil
 }
 
 func (c *crew) shutdown() {
