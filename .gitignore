@@ -1,0 +1,6 @@
+/acp-crew
+/acp-crew.exe
+/dist/
+*.test
+coverage.out
+.DS_Store
