@@ -14,6 +14,21 @@ mkdir -p dist
 mkdir "$out"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+# Ship the license texts of the Go runtime and linked modules, including
+# platform-specific dependencies. Do not put local module paths in archives.
+for os in darwin linux windows; do
+  CGO_ENABLED=0 GOOS="$os" GOARCH=amd64 go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}} {{.Dir}}{{end}}{{end}}' .
+done | LC_ALL=C sort -u > "$tmp/modules"
+{
+  go env GOVERSION
+  cat "$(go env GOROOT)/LICENSE"
+  while read -r module revision dir; do
+    printf '\n--- %s %s ---\n' "$module" "$revision"
+    cat "$dir/LICENSE"
+    if [[ -f "$dir/NOTICE" ]]; then cat "$dir/NOTICE"; fi
+  done < "$tmp/modules"
+} > "$tmp/THIRD_PARTY_NOTICES.txt"
+
 for os in darwin linux windows; do
   for arch in amd64 arm64; do
     name="acp-crew_${version}_${os}_${arch}"
@@ -21,11 +36,11 @@ for os in darwin linux windows; do
     if [[ $os == windows ]]; then bin=acp-crew.exe; fi
     CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath \
       -ldflags "-s -w -X main.version=$version" -o "$tmp/$bin" .
-    files=("$tmp/$bin" README.md README.zh-CN.md LICENSE SECURITY.md)
+    docs=(README.md README.zh-CN.md LICENSE SECURITY.md)
     if [[ $os == windows ]]; then
-      zip -qj "$out/$name.zip" "${files[@]}"
+      zip -qj "$out/$name.zip" "${docs[@]}" "$tmp/$bin" "$tmp/THIRD_PARTY_NOTICES.txt"
     else
-      COPYFILE_DISABLE=1 tar czf "$out/$name.tar.gz" "${files[@]:1}" -C "$tmp" "$bin"
+      COPYFILE_DISABLE=1 tar czf "$out/$name.tar.gz" "${docs[@]}" -C "$tmp" "$bin" THIRD_PARTY_NOTICES.txt
     fi
   done
 done
